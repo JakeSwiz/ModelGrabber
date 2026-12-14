@@ -60,6 +60,16 @@ Specify an output directory:
 modelgrabber owner/model --output ./downloads
 ```
 
+Files are first downloaded uncompressed into the Hugging Face cache
+(`~/.cache/huggingface/hub` by default), then compressed into the output
+directory, so a model needs up to twice its size in free space. To keep both
+on the same disk, set `HF_HUB_CACHE`. The cache disk must support symlinks
+(not exFAT or FAT32). The cache can be deleted after a successful run.
+
+```bash
+HF_HUB_CACHE=/mnt/archive/.hf-cache modelgrabber owner/model --output /mnt/archive
+```
+
 Specify a compression level:
 
 ```bash
