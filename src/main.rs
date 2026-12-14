@@ -12,7 +12,7 @@ use std::{num::NonZeroUsize, path::PathBuf, sync::Arc};
 use tokio::sync::Semaphore;
 
 fn print_banner() {
-    println!(
+    eprintln!(
         r#"
     __  ___          __     __ ______          __    __
    /  |/  /___  ____/ /__  / // ____/________ _/ /_  / /_  ___  _____
@@ -26,7 +26,7 @@ fn print_banner() {
 }
 
 fn print_sponge() {
-    println!(
+    eprintln!(
         r#"
               ___
              /   `.
