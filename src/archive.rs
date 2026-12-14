@@ -9,7 +9,6 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
 };
-use tempfile::NamedTempFile;
 
 // Record the local digest separately from the publisher verification result.
 #[derive(Serialize)]
@@ -82,8 +81,12 @@ pub(crate) fn compress(
     let directory = output.parent().context("missing archive parent")?;
     fs::create_dir_all(directory)?;
     // Write to a temporary file in the destination directory. If something fails,
-    // dropping it normally cleans up the partial archive.
-    let mut temp = NamedTempFile::new_in(directory)?;
+    // dropping it normally cleans up the partial archive. A killed run (Ctrl-C)
+    // cannot, so use a visible name instead of a hidden .tmp file.
+    let mut temp = tempfile::Builder::new()
+        .prefix("partial-")
+        .suffix(".part")
+        .tempfile_in(directory)?;
     // TAR writes straight into zstd, which writes straight to disk. No intermediate
     // .tar file and no need to load an entire model into memory.
     let mut encoder = zstd::stream::write::Encoder::new(temp.as_file_mut(), level)?;
