@@ -28,6 +28,16 @@ cd ModelGrabber
 cargo install --path .
 ```
 
+## Gated models
+
+Some models (Llama, Gemma, ...) require you to accept their license on the
+model's Hugging Face page first. Then create an access token in your Hugging
+Face settings and pass it through `HF_TOKEN`:
+
+```bash
+export HF_TOKEN=hf_...
+```
+
 ## Usage
 
 Download and compress a model:
@@ -71,6 +81,9 @@ Preview files without downloading:
 ```bash
 modelgrabber owner/model --plan
 ```
+
+Compare the total size it prints with your free disk space (`df -h`) before a
+large download.
 
 View all available options:
 
