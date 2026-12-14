@@ -7,8 +7,15 @@ use globset::{Glob, GlobSet, GlobSetBuilder};
 use hf_hub::{HFClient, repository::files::RepoTreeEntry};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::{path::PathBuf, sync::Arc, time::Instant};
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::sync::Semaphore;
+
+// Waits 15 s, then 30 s: rides out a short network outage.
+const DOWNLOAD_ATTEMPTS: u32 = 3;
 
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) struct Target {
@@ -252,13 +259,33 @@ pub(crate) async fn run(
                 let _permit = network.acquire().await?;
                 let start = Instant::now();
                 // Download the pinned file or reuse it from the HF cache.
-                let local = repo
-                    .download_file()
-                    .filename(entry.path.as_str())
-                    .revision(commit.as_str())
-                    .send()
-                    .await
-                    .with_context(|| format!("downloading {}", entry.path))?;
+                // hf-hub only retries the request start (~3 s in total), not a cut
+                // mid-file. Completed files stay cached, so a retry refetches only this one.
+                // shortcut: untested, it needs a failing network; add a mock server test if this grows.
+                let mut attempt = 1;
+                let local = loop {
+                    match repo
+                        .download_file()
+                        .filename(entry.path.as_str())
+                        .revision(commit.as_str())
+                        .send()
+                        .await
+                    {
+                        Ok(local) => break local,
+                        Err(error) if attempt < DOWNLOAD_ATTEMPTS => {
+                            eprintln!(
+                                "[RETRY] {label}: {} (attempt {attempt}/{DOWNLOAD_ATTEMPTS}): {error}",
+                                entry.path
+                            );
+                            tokio::time::sleep(Duration::from_secs(15 * u64::from(attempt))).await;
+                            attempt += 1;
+                        }
+                        Err(error) => {
+                            return Err(error)
+                                .with_context(|| format!("downloading {}", entry.path));
+                        }
+                    }
+                };
                 eprintln!(
                     "[FILE] {label}: {} ({:.2} MiB, {:.2}s)",
                     entry.path,
