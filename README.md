@@ -78,6 +78,9 @@ View all available options:
 modelgrabber --help
 ```
 
+If a run is interrupted (Ctrl-C), delete the leftover `partial-*.part` files
+in the output directory.
+
 ## Decompression
 
 Install Zstandard if needed (macOS):
