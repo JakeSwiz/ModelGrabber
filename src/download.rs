@@ -110,6 +110,45 @@ pub(crate) fn safe_path(path: &str) -> bool {
             .all(|p| !p.is_empty() && p != "." && p != "..")
 }
 
+// Two paths can point at the same underlying blob (for example the same
+// shard listed under two quantization directories). The HF cache locks by
+// blob hash, so downloading both paths in parallel makes the workers fight
+// over one cache lock and time out. Group entries by blob identity so each
+// distinct blob is downloaded once; every path in the group then reuses the
+// same local cache file when the archive is written.
+fn group_by_blob(entries: Vec<Entry>) -> Result<Vec<Vec<Entry>>> {
+    let mut groups: Vec<Vec<Entry>> = Vec::new();
+    let mut index_by_key: std::collections::HashMap<(bool, String), usize> =
+        std::collections::HashMap::new();
+    for entry in entries {
+        // LFS files are identified by their publisher SHA-256; plain Git
+        // files by their blob OID. The bool keeps the two namespaces apart.
+        // An empty identifier cannot prove two files share a blob, so fall
+        // back to the (unique) path and never group those entries.
+        let key = match &entry.publisher_sha256 {
+            Some(hash) if !hash.is_empty() => (true, hash.clone()),
+            _ if !entry.git_oid.is_empty() => (false, entry.git_oid.clone()),
+            _ => (false, format!("path:{}", entry.path)),
+        };
+        match index_by_key.get(&key) {
+            Some(&index) => {
+                ensure!(
+                    groups[index][0].size == entry.size,
+                    "entries {} and {} share a blob but differ in size",
+                    groups[index][0].path,
+                    entry.path
+                );
+                groups[index].push(entry);
+            }
+            None => {
+                index_by_key.insert(key, groups.len());
+                groups.push(vec![entry]);
+            }
+        }
+    }
+    Ok(groups)
+}
+
 pub(crate) fn selection_id(entries: &[Entry]) -> Result<String> {
     // Hash the sorted inventory so different file selections get different archive names.
     // This is not a hash of the model weights or the compressed archive.
@@ -239,9 +278,11 @@ pub(crate) async fn run(
         return Ok(());
     }
 
+    // Download each distinct blob once, even when several paths share it.
+    let groups = group_by_blob(entries)?;
     // Queue file futures, not a separate OS thread for every file.
-    let mut downloaded: Vec<Downloaded> = stream::iter(entries)
-        .map(|entry| {
+    let mut downloaded: Vec<Downloaded> = stream::iter(groups)
+        .map(|group| {
             let repo = &repo;
             let commit = &commit;
             let network = &network;
@@ -252,25 +293,41 @@ pub(crate) async fn run(
                 let _permit = network.acquire().await?;
                 let start = Instant::now();
                 // Download the pinned file or reuse it from the HF cache.
+                // Only the first path of the group is fetched; the rest share
+                // its blob, so they resolve to the same cache file.
+                let first = &group[0];
                 let local = repo
                     .download_file()
-                    .filename(entry.path.as_str())
+                    .filename(first.path.as_str())
                     .revision(commit.as_str())
                     .send()
                     .await
-                    .with_context(|| format!("downloading {}", entry.path))?;
-                eprintln!(
-                    "[FILE] {label}: {} ({:.2} MiB, {:.2}s)",
-                    entry.path,
-                    entry.size as f64 / 1048576.0,
-                    start.elapsed().as_secs_f64()
-                );
-                Ok::<_, anyhow::Error>(Downloaded { entry, local })
+                    .with_context(|| format!("downloading {}", first.path))?;
+                for entry in &group {
+                    eprintln!(
+                        "[FILE] {label}: {} ({:.2} MiB, {:.2}s)",
+                        entry.path,
+                        entry.size as f64 / 1048576.0,
+                        start.elapsed().as_secs_f64()
+                    );
+                }
+                Ok::<_, anyhow::Error>(
+                    group
+                        .into_iter()
+                        .map(|entry| Downloaded {
+                            entry,
+                            local: local.clone(),
+                        })
+                        .collect::<Vec<_>>(),
+                )
             }
         })
         .buffer_unordered(args.download_workers.get())
-        .try_collect()
-        .await?;
+        .try_collect::<Vec<Vec<Downloaded>>>()
+        .await?
+        .into_iter()
+        .flatten()
+        .collect();
     // Downloads finish out of order. Sort again before writing the TAR.
     downloaded.sort_by(|a, b| a.entry.path.cmp(&b.entry.path));
 
@@ -352,5 +409,46 @@ mod tests {
             selection_id(&[entry]).unwrap(),
             selection_id(&[other]).unwrap()
         );
+    }
+    // Paths sharing one blob must land in a single download group, while
+    // distinct blobs and unidentified entries stay separate.
+    #[test]
+    fn groups_shared_blobs() {
+        fn entry(path: &str, sha: Option<&str>, oid: &str) -> Entry {
+            Entry {
+                path: path.into(),
+                size: 10,
+                publisher_sha256: sha.map(Into::into),
+                git_oid: oid.into(),
+            }
+        }
+        let groups = group_by_blob(vec![
+            entry("Q2/shard.gguf", Some("aa"), "oid-1"),
+            entry("Q4/shard.gguf", Some("aa"), "oid-2"),
+            entry("Q4/other.gguf", Some("bb"), "oid-3"),
+            entry("README.md", None, "oid-4"),
+            entry("LICENSE", None, "oid-4"),
+            entry("mystery-a", None, ""),
+            entry("mystery-b", None, ""),
+        ])
+        .unwrap();
+        let paths: Vec<Vec<&str>> = groups
+            .iter()
+            .map(|group| group.iter().map(|e| e.path.as_str()).collect())
+            .collect();
+        assert_eq!(
+            paths,
+            vec![
+                vec!["Q2/shard.gguf", "Q4/shard.gguf"],
+                vec!["Q4/other.gguf"],
+                vec!["README.md", "LICENSE"],
+                vec!["mystery-a"],
+                vec!["mystery-b"],
+            ]
+        );
+        // Same blob with a different size is inconsistent metadata.
+        let mut bad = entry("b.gguf", Some("aa"), "oid-2");
+        bad.size = 11;
+        assert!(group_by_blob(vec![entry("a.gguf", Some("aa"), "oid-1"), bad]).is_err());
     }
 }
