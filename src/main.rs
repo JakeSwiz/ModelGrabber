@@ -120,6 +120,11 @@ async fn main() -> Result<()> {
     // Arc lets the jobs share these values instead of copying the underlying data.
     let args = Arc::new(Args::parse());
     let client = HFClient::new()?;
+    // Files land here uncompressed before archiving, often on another disk than --output.
+    eprintln!(
+        "[CACHE] {} (set HF_HUB_CACHE to move it)",
+        client.cache_dir().display()
+    );
     // Separate limits for network I/O and compression. One model can download
     // while another uses the CPU to compress its files.
     let network = Arc::new(Semaphore::new(args.download_workers.get()));
