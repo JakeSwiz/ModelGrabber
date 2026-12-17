@@ -80,6 +80,10 @@ pub(crate) struct Args {
     /// Output archive directory.
     #[arg(long, default_value = "models")]
     output: PathBuf,
+    //Hugging face cache directory for downloaded files.
+    //Defaults to HF_HUB_CACHE then $HF_HOME/hub, then .cache/huggingface/hub.
+    #[arg(long, value_name = "DIR")]
+    cache_dir: Option<PathBuf>,
     /// Max active model jobs, including compression.
     #[arg(long, default_value = "2")]
     jobs: NonZeroUsize,
@@ -119,7 +123,11 @@ async fn main() -> Result<()> {
 
     // Arc lets the jobs share these values instead of copying the underlying data.
     let args = Arc::new(Args::parse());
-    let client = HFClient::new()?;
+    let mut builder = HFClient::builder();
+    if let Some(dir) = &args.cache_dir{
+        builder = builder.cache_dir(dir);
+    }
+    let client = builder.build()?;
     // Separate limits for network I/O and compression. One model can download
     // while another uses the CPU to compress its files.
     let network = Arc::new(Semaphore::new(args.download_workers.get()));
